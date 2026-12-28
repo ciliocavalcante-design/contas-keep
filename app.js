@@ -134,11 +134,11 @@
 
   $('#btn-sync').onclick = () => {
     const currentToken = localStorage.getItem(syncKey + '_token');
-    if (currentToken && !confirm('Alterar a chave de sincronização? Cancele para tentar sincronizar agora.')) {
+    if (currentToken && !confirm('Ver ou alterar a chave de sincronização? Cancele para tentar sincronizar agora.')) {
       scheduleSync();
       return;
     }
-    const token = prompt('Chave de sincronização do Contas Keep');
+    const token = prompt('Chave de sincronização do Contas Keep. Copie para configurar outro aparelho.', currentToken || '');
     if (!token?.trim()) return;
     localStorage.setItem(syncKey + '_token', token.trim());
     scheduleSync();
