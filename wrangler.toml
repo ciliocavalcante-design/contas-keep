@@ -2,10 +2,11 @@ name = "contas-keep-api"
 main = "worker/sync.mjs"
 compatibility_date = "2026-05-01"
 
-[[durable_objects.bindings]]
-name = "SYNC_STATE"
-class_name = "SyncState"
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "contas-keep-sync"
+database_id = "be0e316c-7f4d-4ce9-94f6-e39c1558a1da"
 
-[[migrations]]
-tag = "contas-sync-v2"
-new_sqlite_classes = ["SyncState"]
+[[kv_namespaces]]
+binding = "CONTAS_DATA"
+id = "67a367e298ab41eebb5cb97dca3bfcd4"
