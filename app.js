@@ -6,7 +6,7 @@
   const load = () => JSON.parse(localStorage.getItem(SK) || '[]');
   const save = d => {
     localStorage.setItem(SK, JSON.stringify(d));
-    cloudPush();
+    scheduleSync();
   };
   const loadPeople = () => JSON.parse(localStorage.getItem(PK) || '[]');
   const savePeople = p => localStorage.setItem(PK, JSON.stringify(p));
@@ -15,7 +15,8 @@
   let people = loadPeople();
   let currentMonth = localStorage.getItem(MK) || new Date().toISOString().slice(0,7);
   let currentWorkspace = localStorage.getItem(WK) || 'personal';
-  let syncUrl = 'https://contas-keep-api.ciliocavalcante.workers.dev';
+  const syncUrl = 'https://contas-keep-api.ciliocavalcante.workers.dev/v2';
+  const syncKey = 'contas_keep_cloud_v2';
   const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 
   // Confetti effect
@@ -56,38 +57,99 @@
     toast('Backup exportado com sucesso!');
   };
 
-  // Cloud Sync Logic (Invisible)
-  async function cloudPush() {
-    try {
-      const data = { notes, theme: localStorage.getItem(TK), view: localStorage.getItem(VK), timestamp: Date.now() };
-      await fetch(syncUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-      });
-    } catch (e) {}
+  // The Worker assigns revisions and rejects writes based on stale copies.
+  let revision = localStorage.getItem(syncKey + '_revision');
+  let syncedNotes = localStorage.getItem(syncKey + '_notes');
+  let inFlight = false;
+  let syncTimer;
+
+  function scheduleSync() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(sync, 300);
   }
 
-  async function cloudPull() {
+  async function sync() {
+    const button = $('#btn-sync');
+    const token = localStorage.getItem(syncKey + '_token');
+    if (!token || inFlight) return;
+    inFlight = true;
+    button.textContent = 'Sincronizando…';
+    const local = JSON.stringify(notes);
+    const headers = { Authorization: 'Bearer ' + token };
     try {
-      const res = await fetch(syncUrl);
-      if(res.ok) {
-        const data = await res.json();
-        if(data && data.notes) {
-          const localTimestamp = parseInt(localStorage.getItem('contas_keep_last_sync') || '0');
-          if(data.timestamp > localTimestamp || notes.length === 0) {
-            notes = data.notes;
-            localStorage.setItem(SK, JSON.stringify(notes));
-            localStorage.setItem('contas_keep_last_sync', data.timestamp);
-            if(data.theme) applyTheme(data.theme);
-            if(data.view) applyView(data.view);
-            updateMonthOptions();
-            render();
-          }
+      const response = await fetch(syncUrl, { headers, cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const remote = await response.json();
+      if (!Number.isInteger(remote.revision) || !Array.isArray(remote.notes)) {
+        throw new Error('Resposta inválida');
+      }
+      if (local !== JSON.stringify(notes) || (localStorage.getItem(SK) || '[]') !== local) {
+        button.textContent = 'Sincronização pendente';
+        return;
+      }
+
+      const remoteNotes = JSON.stringify(remote.notes);
+      const hasLocalChanges = revision === null ? notes.length > 0 : local !== syncedNotes;
+      const remoteChanged = revision === null ? remote.revision !== 0 : String(remote.revision) !== revision;
+      if (hasLocalChanges && remoteChanged && local !== remoteNotes) {
+        button.textContent = 'Conflito · cópia local preservada';
+        return;
+      }
+
+      if (hasLocalChanges && local !== remoteNotes) {
+        const result = await fetch(syncUrl, {
+          method: 'PUT',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revision: remote.revision, notes: JSON.parse(local) }),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (result.status === 409) {
+          button.textContent = 'Conflito · cópia local preservada';
+          return;
+        }
+        if (!result.ok) throw new Error('HTTP ' + result.status);
+        remote.revision = (await result.json()).revision;
+        syncedNotes = local;
+      } else {
+        syncedNotes = remoteNotes;
+        if (local !== remoteNotes) {
+          notes = remote.notes;
+          localStorage.setItem(SK, remoteNotes);
+          updateMonthOptions();
+          render();
         }
       }
-    } catch (e) {}
+      revision = String(remote.revision);
+      localStorage.setItem(syncKey + '_revision', revision);
+      localStorage.setItem(syncKey + '_notes', syncedNotes);
+      button.textContent = 'Sincronizado';
+    } catch (error) {
+      button.textContent = 'Falha na sincronização';
+      console.warn('Contas Keep: falha na sincronização', error.message);
+    } finally {
+      inFlight = false;
+      if (local !== JSON.stringify(notes) && JSON.stringify(notes) !== syncedNotes) scheduleSync();
+    }
   }
+
+  $('#btn-sync').onclick = () => {
+    const currentToken = localStorage.getItem(syncKey + '_token');
+    if (currentToken && !confirm('Alterar a chave de sincronização? Cancele para tentar sincronizar agora.')) {
+      scheduleSync();
+      return;
+    }
+    const token = prompt('Chave de sincronização do Contas Keep');
+    if (!token?.trim()) return;
+    localStorage.setItem(syncKey + '_token', token.trim());
+    scheduleSync();
+  };
+  window.addEventListener('online', scheduleSync);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleSync();
+  });
+  setInterval(() => {
+    if (document.visibilityState === 'visible') scheduleSync();
+  }, 30000);
 
   $('#btn-import').onclick = () => $('#import-file').click();
   $('#import-file').onchange = e => {
@@ -744,5 +806,5 @@
   updateMonthOptions();
   renderPeopleList();
   render();
-  setTimeout(cloudPull, 1000); 
+  scheduleSync();
 })();
