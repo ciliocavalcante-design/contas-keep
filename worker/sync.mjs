@@ -16,40 +16,47 @@ export default {
     if (!env.SYNC_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.SYNC_TOKEN) {
       return new Response(null, { status: 401, headers });
     }
-    const response = await env.SYNC_STATE.getByName('contas-keep').fetch(request);
+    const response = await sync(request, env);
     const outgoing = new Response(response.body, response);
     for (const [name, value] of Object.entries(headers)) outgoing.headers.set(name, value);
     return outgoing;
   }
 };
 
-export class SyncState {
-  constructor(ctx) {
-    this.storage = ctx.storage;
+async function sync(request, env) {
+  if (request.method !== 'GET' && request.method !== 'PUT') {
+    return new Response(null, { status: 405 });
+  }
+  const db = env.SYNC_DB;
+  await db.prepare(
+    'CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, notes TEXT NOT NULL)'
+  ).run();
+  let saved = await db.prepare('SELECT revision, notes FROM snapshot WHERE id = 1').first();
+  if (!saved) {
+    const legacy = await env.CONTAS_DATA.get(env.SYNC_KEY, 'json');
+    if (!Array.isArray(legacy?.notes)) return new Response(null, { status: 503 });
+    await db.prepare('INSERT OR IGNORE INTO snapshot VALUES (1, 1, ?)')
+      .bind(JSON.stringify(legacy.notes)).run();
+    saved = await db.prepare('SELECT revision, notes FROM snapshot WHERE id = 1').first();
   }
 
-  async fetch(request) {
-    if (request.method === 'GET') {
-      return Response.json(await this.storage.get('snapshot') ?? { revision: 0, notes: [] });
-    }
-    if (request.method !== 'PUT') return new Response(null, { status: 405 });
-    let data;
-    try {
-      const body = await request.text();
-      if (body.length > 1000000) return new Response(null, { status: 413 });
-      data = JSON.parse(body);
-    } catch {
-      return new Response(null, { status: 400 });
-    }
-    if (!Number.isSafeInteger(data?.revision) || !Array.isArray(data?.notes)) {
-      return new Response(null, { status: 400 });
-    }
-    return this.storage.transaction(async transaction => {
-      const saved = await transaction.get('snapshot');
-      const revision = saved?.revision ?? 0;
-      if (data.revision !== revision) return new Response(null, { status: 409 });
-      await transaction.put('snapshot', { revision: revision + 1, notes: data.notes });
-      return Response.json({ revision: revision + 1 });
-    });
+  if (request.method === 'GET') {
+    return Response.json({ revision: saved.revision, notes: JSON.parse(saved.notes) });
   }
+  let data;
+  try {
+    const body = await request.text();
+    if (body.length > 1000000) return new Response(null, { status: 413 });
+    data = JSON.parse(body);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  if (!Number.isSafeInteger(data?.revision) || !Array.isArray(data?.notes)) {
+    return new Response(null, { status: 400 });
+  }
+
+  const updated = await db.prepare(
+    'UPDATE snapshot SET revision = revision + 1, notes = ? WHERE id = 1 AND revision = ? RETURNING revision'
+  ).bind(JSON.stringify(data.notes), data.revision).first();
+  return updated ? Response.json(updated) : new Response(null, { status: 409 });
 }
