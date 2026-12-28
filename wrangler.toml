@@ -1,0 +1,12 @@
+name = "contas-keep-api"
+main = "worker/sync.mjs"
+compatibility_date = "2026-05-01"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "contas-keep-sync"
+database_id = "be0e316c-7f4d-4ce9-94f6-e39c1558a1da"
+
+[[kv_namespaces]]
+binding = "CONTAS_DATA"
+id = "67a367e298ab41eebb5cb97dca3bfcd4"
