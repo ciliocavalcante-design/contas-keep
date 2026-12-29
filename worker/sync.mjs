@@ -38,12 +38,12 @@ export default {
       'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type'
     };
-    if (path !== '/v2' && path !== '/devices/activate') return new Response(null, { status: 404, headers });
+    if (path !== '/v2' && path !== '/password/setup' && path !== '/password/login') return new Response(null, { status: 404, headers });
     if (origin && origin !== allowedOrigin) return new Response(null, { status: 403, headers });
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-    if (path === '/devices/activate') {
+    if (path === '/password/setup' || path === '/password/login') {
       if (origin !== allowedOrigin || request.method !== 'POST') return new Response(null, { status: 403, headers });
-      return withHeaders(await activate(request, env.SYNC_DB), headers);
+      return withHeaders(await passwordAccess(request, env, path.endsWith('/setup')), headers);
     }
     const token = request.headers.get('Authorization')?.slice(7);
     if (!token || (token !== env.SYNC_TOKEN && !(await deviceAuthorized(token, env.SYNC_DB)))) {
@@ -65,23 +65,56 @@ async function deviceAuthorized(token, db) {
   return Boolean(await db.prepare('SELECT 1 FROM devices WHERE device_hash = ?').bind(await digest(token)).first());
 }
 
-async function activate(request, db) {
-  let data;
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const randomHex = size => hex(crypto.getRandomValues(new Uint8Array(size)));
+
+async function passwordHash(password, salt) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({
+    name: 'PBKDF2', hash: 'SHA-256', iterations: 100000, salt: encoder.encode(salt)
+  }, key, 256));
+}
+
+async function passwordAccess(request, env, setup) {
+  if (setup && (!env.SYNC_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.SYNC_TOKEN)) {
+    return new Response(null, { status: 401 });
+  }
+  let password;
   try {
     const body = await request.text();
-    if (body.length > 512) return new Response(null, { status: 413 });
-    data = JSON.parse(body);
+    if (body.length > 1024) return new Response(null, { status: 413 });
+    password = JSON.parse(body)?.password;
   } catch {
     return new Response(null, { status: 400 });
   }
-  if (!tokenFormat.test(data?.invite) || !tokenFormat.test(data?.device)) {
+  if (typeof password !== 'string' || password.length > 128 || password.length < (setup ? 12 : 1)) {
     return new Response(null, { status: 400 });
   }
-  const [inviteHash, deviceHash] = await Promise.all([digest(data.invite), digest(data.device)]);
-  const activated = await db.prepare(
-    'UPDATE devices SET device_hash = ? WHERE invite_hash = ? AND expires_at >= ? AND (device_hash IS NULL OR device_hash = ?) RETURNING invite_hash'
-  ).bind(deviceHash, inviteHash, Date.now(), deviceHash).first();
-  return new Response(null, { status: activated ? 204 : 409 });
+  const db = env.SYNC_DB;
+  await db.prepare('CREATE TABLE IF NOT EXISTS password_settings (id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, slot INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0)').run();
+  if (setup) {
+    const salt = randomHex(32);
+    const hash = hex(await passwordHash(password, salt));
+    const stored = await db.prepare('INSERT OR IGNORE INTO password_settings (id, salt, hash) VALUES (1, ?, ?) RETURNING id').bind(salt, hash).first();
+    return new Response(null, { status: stored ? 204 : 409 });
+  }
+  const slot = Math.floor(Date.now() / 300000);
+  const record = await db.prepare(
+    'UPDATE password_settings SET tries = CASE WHEN slot = ? THEN tries + 1 ELSE 1 END, slot = ? WHERE id = 1 AND (slot != ? OR tries < 10) RETURNING salt, hash'
+  ).bind(slot, slot, slot).first();
+  if (!record) {
+    const exists = await db.prepare('SELECT 1 FROM password_settings WHERE id = 1').first();
+    return new Response(null, { status: exists ? 429 : 401 });
+  }
+  const expected = Uint8Array.from(record.hash.match(/../g), byte => parseInt(byte, 16));
+  if (!crypto.subtle.timingSafeEqual(await passwordHash(password, record.salt), expected)) {
+    return new Response(null, { status: 401 });
+  }
+  const session = randomHex(32);
+  await db.prepare('INSERT INTO devices (invite_hash, expires_at, device_hash) VALUES (?, 0, ?)')
+    .bind(randomHex(32), await digest(session)).run();
+  return Response.json({ token: session });
 }
 
 function withHeaders(response, headers) {
