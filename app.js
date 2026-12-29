@@ -16,6 +16,7 @@
   let currentMonth = localStorage.getItem(MK) || new Date().toISOString().slice(0,7);
   let currentWorkspace = localStorage.getItem(WK) || 'personal';
   const cloudHost = 'contas-keep-api.ciliocavalcante.workers.dev';
+  const passwordSite = location.hostname === 'contas-keep-sync.ciliocavalcante.workers.dev';
   const privateSession = location.hostname === cloudHost;
   const syncUrl = privateSession ? '/session/snapshot' : 'https://' + cloudHost + '/v2';
   const tokenKey = 'contas_keep_cloud_v2_token';
@@ -122,6 +123,10 @@
       checkSession(response);
       if (!privateSession && response.status === 401) {
         localStorage.removeItem(tokenKey);
+        if (passwordSite) {
+          document.documentElement.classList.remove('authenticated');
+          if (!loginDialog.open) loginDialog.showModal();
+        }
         button.textContent = 'Entrar';
         return;
       }
@@ -130,6 +135,7 @@
       if (!Number.isInteger(remote.revision) || !Array.isArray(remote.notes)) {
         throw new Error('Resposta inválida');
       }
+      if (passwordSite) document.documentElement.classList.add('authenticated');
       if (local !== JSON.stringify(notes) || (localStorage.getItem(SK) || '[]') !== local) {
         button.textContent = 'Sincronização pendente';
         return;
@@ -212,6 +218,10 @@
     loginDialog.showModal();
   };
   $('#login-cancel').onclick = () => loginDialog.close();
+  if (passwordSite) {
+    $('#login-cancel').hidden = true;
+    loginDialog.addEventListener('cancel', event => event.preventDefault());
+  }
   loginDialog.addEventListener('close', () => loginForm.reset());
   loginForm.onsubmit = async event => {
     event.preventDefault();
@@ -240,6 +250,7 @@
       }
       if (!settingUp) localStorage.setItem(tokenKey, (await response.json()).token);
       localStorage.setItem(syncKey + '_password_ready', 'true');
+      if (passwordSite) document.documentElement.classList.add('authenticated');
       loginDialog.close();
       scheduleSync();
     } catch {
@@ -911,5 +922,6 @@
   updateMonthOptions();
   renderPeopleList();
   render();
-  scheduleSync();
+  if (passwordSite && !localStorage.getItem(tokenKey)) loginDialog.showModal();
+  else scheduleSync();
 })();
