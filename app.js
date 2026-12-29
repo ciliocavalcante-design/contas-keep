@@ -81,7 +81,7 @@
   async function sync() {
     const button = $('#btn-sync');
     const token = localStorage.getItem(syncKey + '_token');
-    if ((!privateSession && !token) || inFlight || sessionExpired) return;
+    if (document.getElementById('legacy-notice') || (!privateSession && !token) || inFlight || sessionExpired) return;
     inFlight = true;
     button.textContent = 'Sincronizando…';
     const local = JSON.stringify(notes);
