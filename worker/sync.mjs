@@ -1,8 +1,36 @@
 const allowedOrigin = 'https://ciliocavalcante-design.github.io';
 
+const appOrigin = 'https://contas-keep-api.ciliocavalcante.workers.dev';
+const appAssets = 'https://raw.githubusercontent.com/ciliocavalcante-design/contas-keep/8f76570967201d135cbe72b45ecd76294ac3270d/';
+const assets = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
     const origin = request.headers.get('Origin');
+    if (path === '/session/snapshot' || Object.hasOwn(assets, path)) {
+      const identity = await ctx.access?.getIdentity();
+      if (identity?.email?.toLowerCase() !== env.ACCESS_OWNER_EMAIL?.toLowerCase() || !identity?.email) {
+        return new Response('Acesso restrito', { status: 403, headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (path === '/session/snapshot') {
+        if ((origin && origin !== appOrigin) || (request.method === 'PUT' && origin !== appOrigin)) {
+          return new Response(null, { status: 403 });
+        }
+        return withHeaders(await sync(request, env), { 'Cache-Control': 'no-store' });
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405 });
+      }
+      const asset = await fetch(appAssets + assets[path], { method: request.method });
+      if (!asset.ok) return new Response('Site temporariamente indisponível', { status: 502 });
+      const types = { '/': 'text/html', '/app.js': 'text/javascript', '/style.css': 'text/css' };
+      return new Response(asset.body, { headers: {
+        'Content-Type': types[path] + '; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      } });
+    }
     const headers = {
       'Cache-Control': 'no-store',
       'Vary': 'Origin',
@@ -10,18 +38,21 @@ export default {
       'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type'
     };
-    if (new URL(request.url).pathname !== '/v2') return new Response(null, { status: 404, headers });
+    if (path !== '/v2') return new Response(null, { status: 404, headers });
     if (origin && origin !== allowedOrigin) return new Response(null, { status: 403, headers });
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     if (!env.SYNC_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.SYNC_TOKEN) {
       return new Response(null, { status: 401, headers });
     }
-    const response = await sync(request, env);
-    const outgoing = new Response(response.body, response);
-    for (const [name, value] of Object.entries(headers)) outgoing.headers.set(name, value);
-    return outgoing;
+    return withHeaders(await sync(request, env), headers);
   }
 };
+
+function withHeaders(response, headers) {
+  const outgoing = new Response(response.body, response);
+  for (const [name, value] of Object.entries(headers)) outgoing.headers.set(name, value);
+  return outgoing;
+}
 
 async function sync(request, env) {
   if (request.method !== 'GET' && request.method !== 'PUT') {
