@@ -17,7 +17,8 @@
   let currentWorkspace = localStorage.getItem(WK) || 'personal';
   const cloudHost = 'contas-keep-api.ciliocavalcante.workers.dev';
   const privateSession = location.hostname === cloudHost;
-  const syncUrl = privateSession ? '/session/snapshot' : 'https://contas-keep-api.ciliocavalcante.workers.dev/v2';
+  const syncUrl = privateSession ? '/session/snapshot' : 'https://' + cloudHost + '/v2';
+  const tokenKey = 'contas_keep_cloud_v2_token';
   const syncKey = 'contas_keep_cloud_v2';
   const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 
@@ -80,14 +81,20 @@
 
   async function sync() {
     const button = $('#btn-sync');
-    const token = localStorage.getItem(syncKey + '_token');
-    if (document.getElementById('legacy-notice') || (!privateSession && !token) || inFlight || sessionExpired) return;
+    const activation = privateSession ? null : new URLSearchParams(location.hash.slice(1)).get('ativar');
+    let token = localStorage.getItem(tokenKey);
+    if (inFlight || sessionExpired) return;
+    if (!privateSession && !token && !activation) {
+      button.textContent = 'Ativação necessária';
+      return;
+    }
     inFlight = true;
     button.textContent = 'Sincronizando…';
     const local = JSON.stringify(notes);
-    const headers = privateSession ? {} : { Authorization: 'Bearer ' + token };
-    const redirect = privateSession ? 'manual' : 'follow';
+    const redirect = privateSession ? 'manual' : 'error';
     try {
+      if (activation) token = await activateDevice(activation);
+      const headers = privateSession ? {} : { Authorization: 'Bearer ' + token };
       const response = await fetch(syncUrl, { headers, redirect, cache: 'no-store', signal: AbortSignal.timeout(10000) });
       checkSession(response);
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -138,7 +145,7 @@
       localStorage.setItem(syncKey + '_notes', syncedNotes);
       button.textContent = 'Sincronizado';
     } catch (error) {
-      button.textContent = sessionExpired ? 'Entrar novamente' : 'Falha na sincronização';
+      button.textContent = sessionExpired ? 'Entrar novamente' : activation ? error.message : 'Falha na sincronização';
       console.warn('Contas Keep: falha na sincronização', error.message);
     } finally {
       inFlight = false;
@@ -146,21 +153,31 @@
     }
   }
 
+  async function activateDevice(invite) {
+    const pendingKey = syncKey + '_pending_device';
+    const pending = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+    const device = pending?.invite === invite ? pending.device :
+      Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem(pendingKey, JSON.stringify({ invite, device }));
+    const response = await fetch('https://' + cloudHost + '/devices/activate', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite, device }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error(response.status === 409 ? 'Link expirado ou já usado' : 'Falha na ativação');
+    localStorage.setItem(tokenKey, device);
+    sessionStorage.removeItem(pendingKey);
+    history.replaceState(null, '', location.pathname + location.search);
+    return device;
+  }
+
   $('#btn-sync').onclick = () => {
-    if (privateSession) {
-      if (sessionExpired) location.reload();
-      else scheduleSync();
-      return;
-    }
-    const currentToken = localStorage.getItem(syncKey + '_token');
-    if (currentToken && !confirm('Ver ou alterar a chave de sincronização? Cancele para tentar sincronizar agora.')) {
-      scheduleSync();
-      return;
-    }
-    const token = prompt('Chave de sincronização do Contas Keep. Copie para configurar outro aparelho.', currentToken || '');
-    if (!token?.trim()) return;
-    localStorage.setItem(syncKey + '_token', token.trim());
-    scheduleSync();
+    if (sessionExpired) location.reload();
+    else if (!privateSession && !localStorage.getItem(tokenKey) && !location.hash) {
+      toast('Abra o link de ativação neste navegador.');
+    } else scheduleSync();
   };
   window.addEventListener('online', scheduleSync);
   document.addEventListener('visibilitychange', () => {
