@@ -1,7 +1,7 @@
 const siteOrigin = 'https://contas-keep-sync.ciliocavalcante.workers.dev';
 const apiOrigin = 'https://contas-keep-api.ciliocavalcante.workers.dev';
 const githubOrigin = 'https://ciliocavalcante-design.github.io';
-const assetBase = 'https://raw.githubusercontent.com/ciliocavalcante-design/contas-keep/258d7805eaa90a7717e7363959b7ffb019cf128e/';
+const assetBase = 'https://raw.githubusercontent.com/ciliocavalcante-design/contas-keep/c73947570dca6c6fcc55f6252eccebf87c607e96/';
 const assets = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
