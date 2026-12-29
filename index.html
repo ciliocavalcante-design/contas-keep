@@ -299,6 +299,16 @@
   <!-- ==================== TOAST ==================== -->
   <div id="toast" class="hidden"></div>
 
-  <script src="app.js?v=device-activation"></script>
+  <dialog id="login-dialog" style="width: min(24rem, 90vw); padding: 1.25rem; border-radius: 1rem; color-scheme: dark;">
+    <form id="login-form">
+      <h2 id="login-title">Entrar no Contas Keep</h2>
+      <label for="login-password">Senha</label>
+      <input id="login-password" type="password" autocomplete="current-password" required maxlength="128" style="display:block;width:100%;margin:.5rem 0">
+      <p id="login-status" role="status"></p>
+      <button type="button" id="login-cancel">Fechar</button>
+      <button type="submit" id="login-submit" class="primary-btn">Confirmar</button>
+    </form>
+  </dialog>
+  <script src="app.js?v=password-access"></script>
 </body>
 </html>

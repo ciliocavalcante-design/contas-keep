@@ -81,11 +81,10 @@
 
   async function sync() {
     const button = $('#btn-sync');
-    const activation = privateSession ? null : new URLSearchParams(location.hash.slice(1)).get('ativar');
-    let token = localStorage.getItem(tokenKey);
+    const token = localStorage.getItem(tokenKey);
     if (inFlight || sessionExpired) return;
-    if (!privateSession && !token && !activation) {
-      button.textContent = 'Ativação necessária';
+    if (!privateSession && !token) {
+      button.textContent = 'Entrar';
       return;
     }
     inFlight = true;
@@ -93,10 +92,14 @@
     const local = JSON.stringify(notes);
     const redirect = privateSession ? 'manual' : 'error';
     try {
-      if (activation) token = await activateDevice(activation);
       const headers = privateSession ? {} : { Authorization: 'Bearer ' + token };
       const response = await fetch(syncUrl, { headers, redirect, cache: 'no-store', signal: AbortSignal.timeout(10000) });
       checkSession(response);
+      if (!privateSession && response.status === 401) {
+        localStorage.removeItem(tokenKey);
+        button.textContent = 'Entrar';
+        return;
+      }
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const remote = await response.json();
       if (!Number.isInteger(remote.revision) || !Array.isArray(remote.notes)) {
@@ -143,9 +146,9 @@
       revision = String(remote.revision);
       localStorage.setItem(syncKey + '_revision', revision);
       localStorage.setItem(syncKey + '_notes', syncedNotes);
-      button.textContent = 'Sincronizado';
+      button.textContent = !privateSession && !localStorage.getItem(syncKey + '_password_ready') ? 'Definir senha' : 'Sincronizado';
     } catch (error) {
-      button.textContent = sessionExpired ? 'Entrar novamente' : activation ? error.message : 'Falha na sincronização';
+      button.textContent = sessionExpired ? 'Entrar novamente' : 'Falha na sincronização';
       console.warn('Contas Keep: falha na sincronização', error.message);
     } finally {
       inFlight = false;
@@ -153,31 +156,58 @@
     }
   }
 
-  async function activateDevice(invite) {
-    const pendingKey = syncKey + '_pending_device';
-    const pending = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
-    const device = pending?.invite === invite ? pending.device :
-      Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-    sessionStorage.setItem(pendingKey, JSON.stringify({ invite, device }));
-    const response = await fetch('https://' + cloudHost + '/devices/activate', {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ invite, device }),
-      signal: AbortSignal.timeout(10000)
-    });
-    if (!response.ok) throw new Error(response.status === 409 ? 'Link expirado ou já usado' : 'Falha na ativação');
-    localStorage.setItem(tokenKey, device);
-    sessionStorage.removeItem(pendingKey);
-    history.replaceState(null, '', location.pathname + location.search);
-    return device;
-  }
+  const loginDialog = $('#login-dialog');
+  const loginForm = $('#login-form');
+  const passwordInput = $('#login-password');
+  const loginStatus = $('#login-status');
 
   $('#btn-sync').onclick = () => {
-    if (sessionExpired) location.reload();
-    else if (!privateSession && !localStorage.getItem(tokenKey) && !location.hash) {
-      toast('Abra o link de ativação neste navegador.');
-    } else scheduleSync();
+    if (sessionExpired) return location.reload();
+    if (privateSession) return scheduleSync();
+    const settingUp = !!localStorage.getItem(tokenKey) && !localStorage.getItem(syncKey + '_password_ready');
+    loginForm.dataset.setup = String(settingUp);
+    $('#login-title').textContent = settingUp ? 'Definir senha do Contas Keep' : 'Entrar no Contas Keep';
+    passwordInput.autocomplete = settingUp ? 'new-password' : 'current-password';
+    loginStatus.textContent = settingUp ? 'Use pelo menos 12 caracteres.' : '';
+    if (!settingUp && localStorage.getItem(tokenKey)) return scheduleSync();
+    loginDialog.showModal();
+  };
+  $('#login-cancel').onclick = () => loginDialog.close();
+  loginDialog.addEventListener('close', () => loginForm.reset());
+  loginForm.onsubmit = async event => {
+    event.preventDefault();
+    const submit = $('#login-submit');
+    const settingUp = loginForm.dataset.setup === 'true';
+    const headers = { 'Content-Type': 'application/json' };
+    if (settingUp) headers.Authorization = 'Bearer ' + localStorage.getItem(tokenKey);
+    submit.disabled = true;
+    try {
+      const response = await fetch('https://' + cloudHost + '/password/' + (settingUp ? 'setup' : 'login'), {
+        method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({ password: passwordInput.value })
+      });
+      if (response.status === 409 && settingUp) {
+        localStorage.setItem(syncKey + '_password_ready', 'true');
+        loginStatus.textContent = 'Já existe uma senha. Feche esta janela para continuar.';
+        return;
+      }
+      if (!response.ok) {
+        loginStatus.textContent = ({
+          400: 'Use uma senha de 12 a 128 caracteres.',
+          401: 'Senha incorreta ou ainda não definida.',
+          429: 'Muitas tentativas. Tente de novo em alguns minutos.'
+        })[response.status] || 'Falha na conexão. Tente novamente.';
+        return;
+      }
+      if (!settingUp) localStorage.setItem(tokenKey, (await response.json()).token);
+      localStorage.setItem(syncKey + '_password_ready', 'true');
+      loginDialog.close();
+      scheduleSync();
+    } catch {
+      loginStatus.textContent = 'Falha na conexão. Tente novamente.';
+    } finally {
+      submit.disabled = false;
+    }
   };
   window.addEventListener('online', scheduleSync);
   document.addEventListener('visibilitychange', () => {
