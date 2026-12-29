@@ -299,6 +299,23 @@
   <!-- ==================== TOAST ==================== -->
   <div id="toast" class="hidden"></div>
 
-  <script src="app.js?v=cloud-session"></script>
+  <aside id="legacy-notice" hidden style="padding: 1rem; text-align: center">
+    Esta versão do site tem registros locais. Use Exportar JSON para guardar uma cópia antes de mudar de endereço.
+    <a href="https://contas-keep-api.ciliocavalcante.workers.dev/">Abrir Contas Keep no Cloudflare</a>
+  </aside>
+  <script>
+    try {
+      const local = localStorage.getItem('contas_keep_v2');
+      const synced = localStorage.getItem('contas_keep_cloud_v2_notes');
+      if (!local || local === '[]' || local === synced) {
+        location.replace('https://contas-keep-api.ciliocavalcante.workers.dev/');
+      }
+    } catch (error) {
+      console.warn('Não foi possível verificar a cópia local.', error);
+    }
+    document.getElementById('legacy-notice').hidden = false;
+    document.getElementById('btn-sync').hidden = true;
+  </script>
+  <script src="app.js?v=cloud-session-redirect"></script>
 </body>
 </html>
