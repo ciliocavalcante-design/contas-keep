@@ -3,3 +3,7 @@ main = "worker/site.mjs"
 compatibility_date = "2026-05-01"
 workers_dev = true
 preview_urls = false
+
+[[services]]
+binding = "API"
+service = "contas-keep-api"

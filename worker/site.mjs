@@ -20,7 +20,7 @@ const securityHeaders = {
 };
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (url.origin !== siteOrigin) return new Response(null, { status: 404 });
     const method = request.method;
@@ -36,9 +36,9 @@ export default {
         const value = request.headers.get(name);
         if (value) headers.set(name, value);
       }
-      const upstream = await fetch(apiOrigin + path, {
+      const upstream = await env.API.fetch(new Request(apiOrigin + path, {
         method, headers, body: request.body, redirect: 'manual'
-      });
+      }));
       const responseHeaders = new Headers(securityHeaders);
       const contentType = upstream.headers.get('Content-Type');
       if (contentType) responseHeaders.set('Content-Type', contentType);
@@ -48,8 +48,8 @@ export default {
     if (!Object.hasOwn(assets, path)) return new Response(null, { status: 404 });
     if (method !== 'GET' && method !== 'HEAD') return new Response(null, { status: 405 });
     const [filename, type] = assets[path];
-    const upstream = await fetch(assetBase + filename, { method, redirect: 'error' });
-    if (!upstream.ok) return new Response('Site temporariamente indisponível.', { status: 502 });
+    const upstream = await fetch(assetBase + filename, { method, redirect: 'manual' });
+    if (!upstream.ok || upstream.status >= 300) return new Response('Site temporariamente indisponível.', { status: 502 });
     const headers = { ...securityHeaders, 'Content-Type': type + '; charset=utf-8' };
     if (method === 'HEAD' || filename !== 'app.js') return new Response(upstream.body, { headers });
 
