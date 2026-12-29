@@ -35,18 +35,54 @@ export default {
       'Cache-Control': 'no-store',
       'Vary': 'Origin',
       'Access-Control-Allow-Origin': allowedOrigin,
-      'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type'
     };
-    if (path !== '/v2') return new Response(null, { status: 404, headers });
+    if (path !== '/v2' && path !== '/devices/activate') return new Response(null, { status: 404, headers });
     if (origin && origin !== allowedOrigin) return new Response(null, { status: 403, headers });
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-    if (!env.SYNC_TOKEN || request.headers.get('Authorization') !== 'Bearer ' + env.SYNC_TOKEN) {
+    if (path === '/devices/activate') {
+      if (origin !== allowedOrigin || request.method !== 'POST') return new Response(null, { status: 403, headers });
+      return withHeaders(await activate(request, env.SYNC_DB), headers);
+    }
+    const token = request.headers.get('Authorization')?.slice(7);
+    if (!token || (token !== env.SYNC_TOKEN && !(await deviceAuthorized(token, env.SYNC_DB)))) {
       return new Response(null, { status: 401, headers });
     }
     return withHeaders(await sync(request, env), headers);
   }
 };
+
+const tokenFormat = /^[0-9a-f]{64}$/;
+
+async function digest(token) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function deviceAuthorized(token, db) {
+  if (!tokenFormat.test(token)) return false;
+  return Boolean(await db.prepare('SELECT 1 FROM devices WHERE device_hash = ?').bind(await digest(token)).first());
+}
+
+async function activate(request, db) {
+  let data;
+  try {
+    const body = await request.text();
+    if (body.length > 512) return new Response(null, { status: 413 });
+    data = JSON.parse(body);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  if (!tokenFormat.test(data?.invite) || !tokenFormat.test(data?.device)) {
+    return new Response(null, { status: 400 });
+  }
+  const [inviteHash, deviceHash] = await Promise.all([digest(data.invite), digest(data.device)]);
+  const activated = await db.prepare(
+    'UPDATE devices SET device_hash = ? WHERE invite_hash = ? AND expires_at >= ? AND (device_hash IS NULL OR device_hash = ?) RETURNING invite_hash'
+  ).bind(deviceHash, inviteHash, Date.now(), deviceHash).first();
+  return new Response(null, { status: activated ? 204 : 409 });
+}
 
 function withHeaders(response, headers) {
   const outgoing = new Response(response.body, response);
