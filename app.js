@@ -15,7 +15,9 @@
   let people = loadPeople();
   let currentMonth = localStorage.getItem(MK) || new Date().toISOString().slice(0,7);
   let currentWorkspace = localStorage.getItem(WK) || 'personal';
-  const syncUrl = 'https://contas-keep-api.ciliocavalcante.workers.dev/v2';
+  const cloudHost = 'contas-keep-api.ciliocavalcante.workers.dev';
+  const privateSession = location.hostname === cloudHost;
+  const syncUrl = privateSession ? '/session/snapshot' : 'https://contas-keep-api.ciliocavalcante.workers.dev/v2';
   const syncKey = 'contas_keep_cloud_v2';
   const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 
@@ -62,6 +64,14 @@
   let syncedNotes = localStorage.getItem(syncKey + '_notes');
   let inFlight = false;
   let syncTimer;
+  let sessionExpired = false;
+
+  function checkSession(response) {
+    if (privateSession && (response.type === 'opaqueredirect' || [401, 403].includes(response.status))) {
+      sessionExpired = true;
+      throw new Error('Sessão expirada');
+    }
+  }
 
   function scheduleSync() {
     clearTimeout(syncTimer);
@@ -71,13 +81,15 @@
   async function sync() {
     const button = $('#btn-sync');
     const token = localStorage.getItem(syncKey + '_token');
-    if (!token || inFlight) return;
+    if (document.getElementById('legacy-notice') || (!privateSession && !token) || inFlight || sessionExpired) return;
     inFlight = true;
     button.textContent = 'Sincronizando…';
     const local = JSON.stringify(notes);
-    const headers = { Authorization: 'Bearer ' + token };
+    const headers = privateSession ? {} : { Authorization: 'Bearer ' + token };
+    const redirect = privateSession ? 'manual' : 'follow';
     try {
-      const response = await fetch(syncUrl, { headers, cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      const response = await fetch(syncUrl, { headers, redirect, cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      checkSession(response);
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const remote = await response.json();
       if (!Number.isInteger(remote.revision) || !Array.isArray(remote.notes)) {
@@ -99,10 +111,12 @@
       if (hasLocalChanges && local !== remoteNotes) {
         const result = await fetch(syncUrl, {
           method: 'PUT',
+          redirect,
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({ revision: remote.revision, notes: JSON.parse(local) }),
           signal: AbortSignal.timeout(10000)
         });
+        checkSession(result);
         if (result.status === 409) {
           button.textContent = 'Conflito · cópia local preservada';
           return;
@@ -124,7 +138,7 @@
       localStorage.setItem(syncKey + '_notes', syncedNotes);
       button.textContent = 'Sincronizado';
     } catch (error) {
-      button.textContent = 'Falha na sincronização';
+      button.textContent = sessionExpired ? 'Entrar novamente' : 'Falha na sincronização';
       console.warn('Contas Keep: falha na sincronização', error.message);
     } finally {
       inFlight = false;
@@ -133,6 +147,11 @@
   }
 
   $('#btn-sync').onclick = () => {
+    if (privateSession) {
+      if (sessionExpired) location.reload();
+      else scheduleSync();
+      return;
+    }
     const currentToken = localStorage.getItem(syncKey + '_token');
     if (currentToken && !confirm('Ver ou alterar a chave de sincronização? Cancele para tentar sincronizar agora.')) {
       scheduleSync();
