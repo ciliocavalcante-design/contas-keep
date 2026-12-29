@@ -79,6 +79,31 @@
     syncTimer = setTimeout(sync, 300);
   }
 
+  // Merge changes to different lists using the last synchronized copy as a base.
+  // Changes to the same list still require a deliberate choice by the user.
+  function mergeNotes(base, localNotes, remoteNotes) {
+    const byId = list => {
+      if (!Array.isArray(list) || list.some(note => !note || typeof note.id !== 'string')) return null;
+      const entries = new Map(list.map(note => [note.id, note]));
+      return entries.size === list.length ? entries : null;
+    };
+    const before = byId(base), current = byId(localNotes), online = byId(remoteNotes);
+    if (!before || !current || !online) return null;
+    const merged = [];
+    const ids = new Set([...remoteNotes.map(note => note.id), ...localNotes.map(note => note.id)]);
+    for (const id of ids) {
+      const old = before.get(id), localNote = current.get(id), remoteNote = online.get(id);
+      const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      let chosen;
+      if (equal(localNote, remoteNote)) chosen = localNote;
+      else if (equal(localNote, old)) chosen = remoteNote;
+      else if (equal(remoteNote, old)) chosen = localNote;
+      else return null;
+      if (chosen) merged.push(chosen);
+    }
+    return merged;
+  }
+
   async function sync() {
     const button = $('#btn-sync');
     const token = localStorage.getItem(tokenKey);
@@ -113,17 +138,25 @@
       const remoteNotes = JSON.stringify(remote.notes);
       const hasLocalChanges = revision === null ? notes.length > 0 : local !== syncedNotes;
       const remoteChanged = revision === null ? remote.revision !== 0 : String(remote.revision) !== revision;
+      let nextNotes = notes;
       if (hasLocalChanges && remoteChanged && local !== remoteNotes) {
-        button.textContent = 'Conflito · cópia local preservada';
-        return;
+        let base;
+        try { base = JSON.parse(syncedNotes); } catch { /* No common base to merge safely. */ }
+        const merged = mergeNotes(base, notes, remote.notes);
+        if (!merged) {
+          button.textContent = 'Conflito · exporte um backup';
+          return;
+        }
+        nextNotes = merged;
       }
 
-      if (hasLocalChanges && local !== remoteNotes) {
+      const next = JSON.stringify(nextNotes);
+      if (hasLocalChanges && next !== remoteNotes) {
         const result = await fetch(syncUrl, {
           method: 'PUT',
           redirect,
           headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ revision: remote.revision, notes: JSON.parse(local) }),
+          body: JSON.stringify({ revision: remote.revision, notes: nextNotes }),
           signal: AbortSignal.timeout(10000)
         });
         checkSession(result);
@@ -133,7 +166,13 @@
         }
         if (!result.ok) throw new Error('HTTP ' + result.status);
         remote.revision = (await result.json()).revision;
-        syncedNotes = local;
+        syncedNotes = next;
+        if (next !== local) {
+          notes = nextNotes;
+          localStorage.setItem(SK, next);
+          updateMonthOptions();
+          render();
+        }
       } else {
         syncedNotes = remoteNotes;
         if (local !== remoteNotes) {
